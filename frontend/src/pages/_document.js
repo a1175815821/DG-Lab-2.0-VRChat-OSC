@@ -54,11 +54,25 @@ const Fonts = () => (
   </>
 );
 
+// 深浅色预注入：主题模式在 React 挂载后才从 localStorage 读，
+// 深色用户每次加载都会先白一帧再被深色界面盖住。这里在 hydration 前
+// 就把 <html> 底色画成深色背景（与主题深色背景一致），浅色模式不动；
+// 最终确定模式后由 _app.js 的 effect 清掉或保持这个行内样式。
+const ColorModeInit = () => (
+  <script
+    // eslint-disable-next-line react/no-danger
+    dangerouslySetInnerHTML={{
+      __html: `(function(){try{var m=localStorage.getItem('osc-toys-color-mode');var dark=m==='dark'||(m!=='light'&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);if(dark){document.documentElement.style.backgroundColor='#0B1220';}}catch(e){}})();`
+    }}
+  />
+);
+
 class CustomDocument extends Document {
   render() {
     return (
       <Html lang="zh-CN">
         <Head>
+          <ColorModeInit />
           <Favicon />
           <Fonts />
         </Head>

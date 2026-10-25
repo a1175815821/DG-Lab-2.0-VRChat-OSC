@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 
 const OnboardingContext = createContext(null);
@@ -80,27 +80,29 @@ export const OnboardingProvider = ({ children }) => {
   const nextStep = () => setCurrentStep((prev) => Math.min(prev + 1, 3));
   const prevStep = () => setCurrentStep((prev) => Math.max(prev - 1, 0));
 
+  // value 必须 memo：否则每次 state 变化都会生成新的 context 对象，
+  // 所有消费者（AppContent、SideNav、各引导步骤）跟着全量重渲染。
+  const contextValue = useMemo(() => ({
+    needsOnboarding: storageReady && needsOnboarding,
+    storageReady,
+    setNeedsOnboarding,
+    currentStep,
+    deviceSkipped,
+    setDeviceSkipped,
+    sharedSafeMode,
+    setSharedSafeMode,
+    setCurrentStep,
+    nextStep,
+    prevStep,
+    onboardingData,
+    updateData,
+    completeOnboarding,
+    skipOnboarding,
+    reopenOnboarding,
+  }), [storageReady, needsOnboarding, currentStep, deviceSkipped, sharedSafeMode, onboardingData]);
+
   return (
-    <OnboardingContext.Provider
-      value={{
-        needsOnboarding: storageReady && needsOnboarding,
-        storageReady,
-        setNeedsOnboarding,
-        currentStep,
-        deviceSkipped,
-        setDeviceSkipped,
-        sharedSafeMode,
-        setSharedSafeMode,
-        setCurrentStep,
-        nextStep,
-        prevStep,
-        onboardingData,
-        updateData,
-        completeOnboarding,
-        skipOnboarding,
-        reopenOnboarding,
-      }}
-    >
+    <OnboardingContext.Provider value={contextValue}>
       {children}
     </OnboardingContext.Provider>
   );

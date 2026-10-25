@@ -22,6 +22,8 @@ import { items } from './config';
 import { SideNavItem } from './side-nav-item';
 import { useState, useEffect, useRef } from 'react';
 import { useOnboarding } from 'src/contexts/onboarding-context';
+import { useStatus } from 'src/contexts/status-context';
+import { SIGNAL_COLORS, channelDotColor } from 'src/utils/status-colors';
 import GitHubIcon from '@mui/icons-material/GitHub';
 import StarBorderRoundedIcon from '@mui/icons-material/StarBorderRounded';
 import CallSplitRoundedIcon from '@mui/icons-material/CallSplitRounded';
@@ -38,21 +40,20 @@ export const SideNav = (props) => {
   const [stars, setStars] = useState(0);
   const [forks, setForks] = useState(0);
 
+  // OSC 链接状态 / 后端连接错误 / 聚合状态数据：来自全局 StatusProvider 单点轮询。
+  // 此前这里自己 setInterval 2s 轮询 aggregate_status，与概览页两个组件各轮各的，
+  // 同一接口约 2.2 请求/秒；现在全站只轮询一处。
+  const { status: aggregateStatus, serverError, refresh: refreshStatus } = useStatus();
+  const oscRunning = !!(aggregateStatus && aggregateStatus.osc_running);
+  const aActive = !!(aggregateStatus && aggregateStatus.a_active);
+  const bActive = !!(aggregateStatus && aggregateStatus.b_active);
+
   // 强度上限（A/B 通道），范围 0-200，对齐 DG-Lab Coyote 官方规格
   const [maxPowerA, setMaxPowerA] = useState(0);
   const [maxPowerB, setMaxPowerB] = useState(0);
   const [powerHint, setPowerHint] = useState('');
   // 安全模式：限制滑块上限为 100，否则 200
   const [safeMode, setSafeMode] = useState(true);
-
-  // OSC 链接状态：osc_running / a_active / b_active
-  const [oscRunning, setOscRunning] = useState(false);
-  const [aActive, setAActive] = useState(false);
-  const [bActive, setBActive] = useState(false);
-
-  // 后端连接错误提示
-  const [serverError, setServerError] = useState(false);
-  const failCountRef = useRef(0);
   // 用户正在拖动滑块 / 正在输入数值。为 true 时轮询不回写，
   // 否则每 2 秒一次的服务端值会把用户还没保存的输入直接冲掉。
   const editingPowerRef = useRef(false);
@@ -65,8 +66,20 @@ export const SideNav = (props) => {
   // 静默清掉 B 通道的强度上限（服务器返回 200，界面也显示「已保存」）。
   const loadedPowerRef = useRef(false);
 
-  // GitHub 统计：带 localStorage 缓存 + 降级显示
+  // GitHub 统计：缓存优先 + 后台刷新。
+  // 侧边栏随页面重挂载，此前每次切页都重新请求未认证的 GitHub API
+  // （60 次/小时/IP），localStorage 缓存只在请求失败时兜底 —— 一旦被限流，
+  // stars/forks 就显示空白。现在先渲染缓存值，缓存超过保鲜期才真正打 API。
   const getGithubStats = () => {
+    const GITHUB_STATS_TTL = 6 * 60 * 60 * 1000; // 6 小时
+    try {
+      const cached = JSON.parse(localStorage.getItem('github_stats') || 'null');
+      if (cached && typeof cached.stars === 'number') {
+        setStars(cached.stars);
+        setForks(cached.forks);
+        if (Date.now() - (cached.ts || 0) < GITHUB_STATS_TTL) return;
+      }
+    } catch (e) {}
     axios.get('https://api.github.com/repos/a1175815821/DG-Lab-2.0-VRChat-OSC', { timeout: 5000 }).then((res) => {
       setStars(res.data.stargazers_count);
       setForks(res.data.forks_count);
@@ -79,41 +92,23 @@ export const SideNav = (props) => {
         }));
       } catch (e) {}
     }).catch((err) => {
+      // 拉不到就保持缓存值（或初始 0），不打断界面
       console.error(err);
-      // 降级：从 localStorage 读取缓存数据
-      try {
-        const cached = JSON.parse(localStorage.getItem('github_stats') || '{}');
-        if (cached.stars !== undefined) {
-          setStars(cached.stars);
-          setForks(cached.forks);
-        }
-      } catch (e) {}
     });
   }
 
-  // 聚合状态接口：一次请求获取 OSC 状态 + 强度 + 设备状态，替代多个独立轮询
-  const getAggregateStatus = () => {
-    axios.get('/api/coyote/aggregate_status').then((res) => {
-      setOscRunning(!!res.data.osc_running);
-      setAActive(!!res.data.a_active);
-      setBActive(!!res.data.b_active);
-      // 用户正在拖动/输入时不回写，否则本地值会被服务端旧值覆盖
-      if (!editingPowerRef.current) {
-        setMaxPowerA(res.data.max_power_a);
-        setMaxPowerB(res.data.max_power_b);
-      }
-      loadedPowerRef.current = true;
-      setSafeMode(!!res.data.safe_mode);
-      failCountRef.current = 0;
-      setServerError(false);
-    }).catch((err) => {
-      console.error(err);
-      failCountRef.current += 1;
-      if (failCountRef.current >= 3) {
-        setServerError(true);
-      }
-    });
-  };
+  // 服务端聚合状态 → 本地可编辑状态同步。
+  // 用户正在拖动/输入时不回写，否则每 2 秒一次的服务端值会把
+  // 用户还没保存的输入直接冲掉。
+  useEffect(() => {
+    if (!aggregateStatus) return;
+    if (!editingPowerRef.current) {
+      setMaxPowerA(aggregateStatus.max_power_a);
+      setMaxPowerB(aggregateStatus.max_power_b);
+    }
+    loadedPowerRef.current = true;
+    setSafeMode(!!aggregateStatus.safe_mode);
+  }, [aggregateStatus]);
 
   // 松开滑块时自动保存
   const saveMaxPower = (a, b) => {
@@ -122,7 +117,7 @@ export const SideNav = (props) => {
       editingPowerRef.current = false;
       setPowerHint('配置同步中，请稍后重试');
       setTimeout(() => setPowerHint(''), 2000);
-      getAggregateStatus();
+      refreshStatus();
       return;
     }
     // 拖动会连续触发 onChangeCommitted，并发 POST 会让后端按
@@ -158,10 +153,7 @@ export const SideNav = (props) => {
 
   useEffect(() => {
     getGithubStats();
-    getAggregateStatus();
-    // 每 2 秒刷新聚合状态
-    const id = setInterval(getAggregateStatus, 2000);
-    return () => clearInterval(id);
+    // 聚合状态轮询已上移到全局 StatusProvider，这里不再自建定时器
   }, []);
 
   useEffect(() => {
@@ -244,7 +236,7 @@ export const SideNav = (props) => {
                   width: 8,
                   height: 8,
                   borderRadius: '50%',
-                  backgroundColor: oscRunning ? '#4caf50' : '#9e9e9e',
+                  backgroundColor: oscRunning ? SIGNAL_COLORS.ok : SIGNAL_COLORS.idle,
                   display: 'inline-block'
                 }}
               />
@@ -286,7 +278,7 @@ export const SideNav = (props) => {
                   width: 6,
                   height: 6,
                   borderRadius: '50%',
-                  backgroundColor: !oscRunning ? '#9e9e9e' : (aActive ? '#4caf50' : '#ff9800'),
+                  backgroundColor: channelDotColor(oscRunning, aActive),
                   display: 'inline-block'
                 }}
               />
@@ -327,7 +319,7 @@ export const SideNav = (props) => {
                   width: 6,
                   height: 6,
                   borderRadius: '50%',
-                  backgroundColor: !oscRunning ? '#9e9e9e' : (bActive ? '#4caf50' : '#ff9800'),
+                  backgroundColor: channelDotColor(oscRunning, bActive),
                   display: 'inline-block'
                 }}
               />

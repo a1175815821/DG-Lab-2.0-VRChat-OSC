@@ -1,5 +1,4 @@
-import { useEffect, useState, useRef } from 'react';
-import axios from 'axios';
+import { useEffect, useState } from 'react';
 import {
   Alert,
   Box,
@@ -18,6 +17,8 @@ import WifiOffIcon from '@mui/icons-material/WifiOff';
 import FiberManualRecordIcon from '@mui/icons-material/FiberManualRecord';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import ExpandLessIcon from '@mui/icons-material/ExpandLess';
+import { useStatus } from 'src/contexts/status-context';
+import { SIGNAL_COLORS, channelDotColor } from 'src/utils/status-colors';
 
 function SignalBar({ label, value, maxValue, color }) {
   // 后端已保证是数值，但这里是最后一道防线：只要 value 不是数字，
@@ -49,31 +50,10 @@ function SignalBar({ label, value, maxValue, color }) {
 
 export const OverviewOscStatus = (props) => {
   const { sx } = props;
-  const [status, setStatus] = useState(null);
+  // 聚合状态来自全局 StatusProvider 单点轮询（此前这里自己 2s 轮询一次）
+  const { status, serverError } = useStatus();
   const [monitor, setMonitor] = useState(null);
-  const [serverError, setServerError] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const failCountRef = useRef(0);
-
-  const getStatus = () => {
-    axios.get('/api/coyote/aggregate_status').then((res) => {
-      setStatus(res.data);
-      failCountRef.current = 0;
-      setServerError(false);
-    }).catch((err) => {
-      console.error(err);
-      failCountRef.current += 1;
-      if (failCountRef.current >= 3) {
-        setServerError(true);
-      }
-    });
-  };
-
-  useEffect(() => {
-    getStatus();
-    const id = setInterval(getStatus, 2000);
-    return () => clearInterval(id);
-  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -81,8 +61,6 @@ export const OverviewOscStatus = (props) => {
     es.onmessage = (event) => {
       try {
         setMonitor(JSON.parse(event.data));
-        failCountRef.current = 0;
-        setServerError(false);
       } catch (e) {
         console.error('SSE parse error', e);
       }
@@ -158,7 +136,7 @@ export const OverviewOscStatus = (props) => {
               <Stack direction="row" spacing={2}>
                 <Stack direction="row" alignItems="center" spacing={0.5}>
                   <FiberManualRecordIcon
-                    sx={{ fontSize: 12, color: !oscRunning ? '#9e9e9e' : (aActive ? '#4caf50' : '#ff9800') }}
+                    sx={{ fontSize: 12, color: channelDotColor(oscRunning, aActive) }}
                   />
                   <Typography variant="body2">
                     A 通道：{!oscRunning ? '未运行' : (aActive ? '信号活跃' : '等待信号')}
@@ -166,7 +144,7 @@ export const OverviewOscStatus = (props) => {
                 </Stack>
                 <Stack direction="row" alignItems="center" spacing={0.5}>
                   <FiberManualRecordIcon
-                    sx={{ fontSize: 12, color: !oscRunning ? '#9e9e9e' : (bActive ? '#4caf50' : '#ff9800') }}
+                    sx={{ fontSize: 12, color: channelDotColor(oscRunning, bActive) }}
                   />
                   <Typography variant="body2">
                     B 通道：{!oscRunning ? '未运行' : (bActive ? '信号活跃' : '等待信号')}
@@ -181,25 +159,25 @@ export const OverviewOscStatus = (props) => {
                       label={`A 原始值`}
                       value={aRaw}
                       maxValue={1}
-                      color={aActive ? '#4caf50' : '#9e9e9e'}
+                      color={aActive ? SIGNAL_COLORS.ok : SIGNAL_COLORS.idle}
                     />
                     <SignalBar
                       label={`A 映射强度 (${aPowerOut}/${maxPowerA})`}
                       value={aMapped}
                       maxValue={1}
-                      color={aActive ? '#2196f3' : '#9e9e9e'}
+                      color={aActive ? SIGNAL_COLORS.mapped : SIGNAL_COLORS.idle}
                     />
                     <SignalBar
                       label={`B 原始值`}
                       value={bRaw}
                       maxValue={1}
-                      color={bActive ? '#4caf50' : '#9e9e9e'}
+                      color={bActive ? SIGNAL_COLORS.ok : SIGNAL_COLORS.idle}
                     />
                     <SignalBar
                       label={`B 映射强度 (${bPowerOut}/${maxPowerB})`}
                       value={bMapped}
                       maxValue={1}
-                      color={bActive ? '#ff9800' : '#9e9e9e'}
+                      color={bActive ? SIGNAL_COLORS.mapped : SIGNAL_COLORS.idle}
                     />
                   </Stack>
                 </Box>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Box, useTheme } from '@mui/material';
 import { ParticleBackground } from './ParticleBackground';
@@ -8,17 +8,26 @@ export const SplashScreen = ({ onComplete }) => {
   const theme = useTheme();
   const isDark = theme.palette.mode === 'dark';
 
+  // onComplete 走 ref：计时器 effect 只在挂载时启动一次。
+  // 依赖 onComplete 本身的话，父组件每次重渲染（例如 onboarding context
+  // 的 /settings 返回）都会生成新的回调引用，把三个计时器清掉重来，
+  // 启动画面时长变得不可预期。
+  const onCompleteRef = useRef(onComplete);
+  useEffect(() => {
+    onCompleteRef.current = onComplete;
+  }, [onComplete]);
+
   useEffect(() => {
     // Phase transitions: enter (0-2.8s) → exiting (2.8-3.0s)
     const t1 = setTimeout(() => setPhase('stable'), 500);
     const t2 = setTimeout(() => setPhase('exiting'), 2800);
-    const t3 = setTimeout(() => onComplete && onComplete(), 3200);
+    const t3 = setTimeout(() => onCompleteRef.current && onCompleteRef.current(), 3200);
     return () => {
       clearTimeout(t1);
       clearTimeout(t2);
       clearTimeout(t3);
     };
-  }, [onComplete]);
+  }, []);
 
   // 与窗口标题、侧边栏保持一致的产品名（此前这里写的是上游项目名 OSC Toys，
   // 页面标题也是「… | OSC Toys」，同一程序出现两套品牌名）

@@ -19,18 +19,12 @@ import {
   Typography,
   Unstable_Grid2 as Grid
 } from '@mui/material';
-import Battery20Icon from '@mui/icons-material/Battery20';
-import Battery30Icon from '@mui/icons-material/Battery30';
-import Battery50Icon from '@mui/icons-material/Battery50';
-import Battery60Icon from '@mui/icons-material/Battery60';
-import Battery80Icon from '@mui/icons-material/Battery80';
-import Battery90Icon from '@mui/icons-material/Battery90';
-import BatteryFullIcon from '@mui/icons-material/BatteryFull';
 import BluetoothDisabledIcon from '@mui/icons-material/BluetoothDisabled';
 import BluetoothConnectedIcon from '@mui/icons-material/BluetoothConnected';
 
-import { red, orange, green } from '@mui/material/colors';
 import { useEffect } from 'react';
+import { useStatus } from 'src/contexts/status-context';
+import { BatteryIcon } from 'src/components/battery-indicator';
 
 // 后端 coyote_connect_timeout 默认 40 秒；挂载后从 /settings 读取实际值。
 // 真正的预算还要加上「扫描 + 重试次数 × 单次超时」，由后端给出
@@ -39,9 +33,18 @@ const CONNECT_TIMEOUT = 40;
 const CONNECT_BUDGET = 130;
 
 export const CoyoteStats = () => {
+  // 设备连接状态 / 电量 / UID / 安全模式：来自全局 StatusProvider 单点轮询。
+  // 此前这里自己 3s 轮询 /status（每次都走一次 BLE 读电量），还要单独打
+  // /uid、/safe_mode；现在全部并入聚合轮询，本组件不再自建定时器。
+  const { status: aggregateStatus, serverError, refresh: refreshStatus } = useStatus();
+
   const [uid, setUid] = useState('');
-  const [battery, setBattery] = useState(0);
-  const [connected, setConnected] = useState(false);
+  const connected = !!(aggregateStatus && aggregateStatus.is_connected);
+  // 设备已断开时清空电量显示，避免残留旧数据
+  const battery = connected ? ((aggregateStatus && aggregateStatus.battery_level) ?? 0) : 0;
+  // 安全模式：状态还没拿到时保守按「已开启」处理，宁可多弹一次二次确认，
+  // 也不能误导用户跳过「全功率输出」警告（与旧 getSafeMode 的失败兜底一致）。
+  const safeMode = aggregateStatus ? !!aggregateStatus.safe_mode : true;
 
   const [openSuccess, setOpenSuccess] = useState(false);
   const [openError, setOpenError] = useState(false);
@@ -49,9 +52,6 @@ export const CoyoteStats = () => {
   // 记录最近一次动作（'start' / 'stop'），用于显示对应的成功提示文案
   const [actionType, setActionType] = useState('start');
 
-  // 安全模式状态（组件挂载时从后端获取并缓存）
-  // 默认 true：与后端默认一致；获取失败时仍保守要求二次确认（见 getSafeMode）
-  const [safeMode, setSafeMode] = useState(true);
   const [confirmOpen, setConfirmOpen] = useState(false);
 
   // 连接中状态与剩余超时倒计时
@@ -65,55 +65,14 @@ export const CoyoteStats = () => {
   const connectSessionRef = useRef(0);
   const connectAbortRef = useRef(null);
 
-  // 轮询连续失败计数（使用 ref 避免 setInterval 闭包陈旧问题）
-  const pollFailCountRef = useRef(0);
-  const [serverError, setServerError] = useState(false);
-
-  const getStatus = () => {
-    axios.get('/api/coyote/status').then((res) => {
-      setBattery(res.data.battery_level);
-      setConnected(res.data.is_connected);
-      // 设备已断开时清空电量显示，避免残留旧数据
-      if (!res.data.is_connected) {
-        setBattery(0);
-      }
-      // 请求成功，重置失败计数与服务器告警
-      pollFailCountRef.current = 0;
-      setServerError(false);
-    }).catch((err) => {
-      console.error(err);
-      pollFailCountRef.current += 1;
-      if (pollFailCountRef.current >= 3) {
-        setServerError(true);
-      }
-    });
-  }
-
-  const getUid = () => {
-    axios.get('/api/coyote/uid').then((res) => {
-      setUid(res.data.uid);
-      pollFailCountRef.current = 0;
-      setServerError(false);
-    }).catch((err) => {
-      console.error(err);
-      pollFailCountRef.current += 1;
-      if (pollFailCountRef.current >= 3) {
-        setServerError(true);
-      }
-    });
-  }
-
-  const getSafeMode = () => {
-    axios.get('/api/coyote/safe_mode').then((res) => {
-      setSafeMode(!!res.data.safe_mode);
-    }).catch((err) => {
-      console.error(err);
-      // 获取失败不能当成「安全模式已关闭」：那会误导用户点开
-      // 「设备将以全功率（0-200）输出」的确认框。后端默认就是 true，
-      // 拿不到真实值时保持 true 才是保守且一致的处理。
-      setSafeMode(true);
-    });
-  }
+  // UID 输入框初始为空，从聚合状态回填一次（也覆盖「留空自动扫描成功后
+  // 后端把扫描到的地址写回 settings」的场景）。用户开始输入后（uid 非空）
+  // 就不再回写，避免轮询把正在编辑的内容冲掉。
+  useEffect(() => {
+    if (aggregateStatus && uid === '' && aggregateStatus.uid) {
+      setUid(aggregateStatus.uid);
+    }
+  }, [aggregateStatus, uid]);
 
   // 从后端读取连接超时与总预算，避免前端倒计时与后端实际超时脱节
   const getConnectTimeout = () => {
@@ -152,6 +111,8 @@ export const CoyoteStats = () => {
       // 「连接中...」且 disabled，除了刷新页面没有别的出路。
       setConnecting(false);
       setConnectRemaining(0);
+      // 立即拉一次聚合状态，让「已连接/电量」不等下一拍轮询（最长 2s）就刷新
+      refreshStatus();
       setOpenSuccess(true);
     }).catch((err) => {
       if (err.code === 'ERR_CANCELED' || err.name === 'CanceledError') return;
@@ -169,11 +130,11 @@ export const CoyoteStats = () => {
 
   const stopDevice = () => {
     setActionType('stop');
-    axios.get('/api/coyote/stop').then(() => {
+    // 停止是有副作用的操作，用 POST（GET 形式仅为兼容退出时的优雅停机调用而保留）
+    axios.post('/api/coyote/stop').then(() => {
       setOpenSuccess(true);
-      // 停止成功后立即清空电量显示
-      setBattery(0);
-      setConnected(false);
+      // 立即拉一次聚合状态；电量/连接状态由轮询体系接管，不再本地硬清
+      refreshStatus();
     }).catch((err) => {
       console.error(err);
       setMessage(err.response?.data?.detail || String(err));
@@ -205,19 +166,12 @@ export const CoyoteStats = () => {
   }
 
   useEffect(() => {
-    getUid();
-    getStatus();
-    getSafeMode();
     getConnectTimeout();
-    const id = setInterval(getStatus, 3000);
     return () => {
-      clearInterval(id);
       if (connectAbortRef.current) {
         connectAbortRef.current.abort();
       }
     };
-    // 依赖保持为空：firstPoll 之类的状态位一旦进依赖数组，
-    // 首次轮询改状态就会让 effect 重跑，白白多打一轮 /uid、/status、/safe_mode、/settings
   }, []);
 
   // 连接中：轮询检测到 is_connected 变为 true 时恢复正常状态
@@ -239,7 +193,7 @@ export const CoyoteStats = () => {
         connectAbortRef.current = null;
       }
       // Tell the backend to cancel the in-flight BLE operation as well.
-      axios.get('/api/coyote/stop').catch((err) => console.error(err));
+      axios.post('/api/coyote/stop').catch((err) => console.error(err));
       setConnecting(false);
       setMessage('连接超时');
       setOpenError(true);
@@ -301,13 +255,7 @@ export const CoyoteStats = () => {
               flexWrap="wrap"
               useFlexGap
             >
-              {battery <= 20 && <Battery20Icon sx={{ color: red[500] }} />}
-              {battery > 20 && battery <= 30 && <Battery30Icon sx={{ color: orange[500] }} />}
-              {battery > 30 && battery <= 50 && <Battery50Icon sx={{ color: orange[500] }} />}
-              {battery > 50 && battery <= 60 && <Battery60Icon sx={{ color: green[500] }} />}
-              {battery > 60 && battery <= 80 && <Battery80Icon sx={{ color: green[500] }} />}
-              {battery > 80 && battery <= 90 && <Battery90Icon sx={{ color: green[500] }} />}
-              {battery > 90 && <BatteryFullIcon sx={{ color: green[500] }} />}
+              <BatteryIcon level={battery} />
               <Typography variant="body1">电量：{battery}%</Typography>
             </Stack>
           </Grid>

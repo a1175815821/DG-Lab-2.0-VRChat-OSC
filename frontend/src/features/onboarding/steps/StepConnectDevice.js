@@ -37,7 +37,7 @@ export const StepConnectDevice = ({ onNext, onPrev }) => {
       abortRef.current.abort();
       abortRef.current = null;
     }
-    axios.get('/api/coyote/stop').catch(() => {});
+    axios.post('/api/coyote/stop').catch(() => {});
   };
 
   const handleConnect = async () => {
@@ -60,7 +60,7 @@ export const StepConnectDevice = ({ onNext, onPrev }) => {
         setError('已取消连接');
       } else if (err.code === 'ECONNABORTED' || err.code === 'ETIMEDOUT') {
         setError(`连接超时（超过 ${Math.round(timeoutMs / 1000)} 秒）：请确认设备已开启、非白灯配对模式，并靠近电脑`);
-        axios.get('/api/coyote/stop').catch(() => {});
+        axios.post('/api/coyote/stop').catch(() => {});
       } else {
         setError(err.response?.data?.detail || '连接失败：请确认设备已开启、非白灯配对模式，并靠近电脑');
       }

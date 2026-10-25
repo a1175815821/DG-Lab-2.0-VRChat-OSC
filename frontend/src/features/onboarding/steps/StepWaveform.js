@@ -4,32 +4,8 @@ import { Alert, Box, Button, Typography, Stack, FormControl, InputLabel, Select 
 import { useOnboarding } from 'src/contexts/onboarding-context';
 import axios from 'axios';
 import { PatternPreview } from 'src/components/pattern-preview';
+import { getPatternDisplayName, getFirstVariant } from 'src/utils/pattern-names';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
-
-const PATTERN_NAME_MAP = {
-  vibrator: '震动·全系列',
-  vibrator_1: '震动·轻柔',
-  vibrator_2: '震动·中等',
-  vibrator_3: '震动·强烈',
-  vibrator_4: '震动·快速',
-  vibrator_5: '震动·极强',
-  arrow: '箭矢·穿刺',
-  axe: '斧头·劈砍',
-  blade: '刀剑·切割',
-  blunt: '钝器·重击',
-  unarmed: '徒手·拳击',
-  untyped_sex: '通用·亲密',
-  anal: '专用·后庭',
-  vaginal: '专用·阴道',
-  oral: '专用·口',
-  fisting: '专用·拳交',
-  masturbation: '专用·自慰',
-  boobjob: '专用·胸交',
-  random: '随机',
-  default: '默认',
-};
-
-const getPatternDisplayName = (name) => PATTERN_NAME_MAP[name] || name;
 
 export const StepWaveform = ({ onPrev }) => {
   // onboardingData 必须一起解构：漏掉它的话下面读 onboardingData.patternA
@@ -47,11 +23,17 @@ export const StepWaveform = ({ onPrev }) => {
   const [saveError, setSaveError] = useState('');
 
   useEffect(() => {
+    // 引导页也要兜底：后端没起时静默失败只会得到空下拉框 + 控制台
+    // unhandled rejection，用户毫无线索。
     axios.get('/api/coyote/patterns').then((res) => {
       setPatternList(res.data.patterns || []);
+    }).catch((err) => {
+      console.error(err);
     });
     axios.get('/api/coyote/patterns/detail').then((res) => {
       setPatternDetails(res.data.patterns || {});
+    }).catch((err) => {
+      console.error(err);
     });
   }, []);
 
@@ -60,14 +42,6 @@ export const StepWaveform = ({ onPrev }) => {
     if (onboardingData.patternA) setPatternA(onboardingData.patternA);
     if (onboardingData.patternB) setPatternB(onboardingData.patternB);
   }, [onboardingData.patternA, onboardingData.patternB]);
-
-  const getFirstVariant = (name) => {
-    const variants = patternDetails[name];
-    if (!variants || variants.length === 0) return [];
-    const first = variants[0];
-    if (!Array.isArray(first)) return [];
-    return Array.isArray(first[0]) ? first : variants;
-  };
 
   const handleStart = async () => {
     setSaveError('');
@@ -138,7 +112,7 @@ export const StepWaveform = ({ onPrev }) => {
         </FormControl>
 
         <Box sx={{ height: 120 }}>
-          <PatternPreview pattern={getFirstVariant(patternA)} height={120} />
+          <PatternPreview pattern={getFirstVariant(patternDetails[patternA])} height={120} />
         </Box>
 
         <FormControl fullWidth size="small">
@@ -156,7 +130,7 @@ export const StepWaveform = ({ onPrev }) => {
         </FormControl>
 
         <Box sx={{ height: 120 }}>
-          <PatternPreview pattern={getFirstVariant(patternB)} height={120} />
+          <PatternPreview pattern={getFirstVariant(patternDetails[patternB])} height={120} />
         </Box>
       </Stack>
 

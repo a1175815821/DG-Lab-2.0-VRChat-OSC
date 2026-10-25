@@ -146,3 +146,24 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           files: release_windows_x64.zip
+          # body 与自动生成的「Changes」段落会拼在一起展示
+          generate_release_notes: true
+          body: |
+            ## 📦 下载与使用（3 步开始）
+
+            1. 下载下方 `release_windows_x64.zip`，**解压到任意目录**（保持文件结构完整）
+            2. 双击运行 `osc-toys.exe`，桌面窗口自动打开（本机 38080 端口）
+            3. 在 WebUI 中：连接 Coyote → 「自动获取」OSC 地址 → 选择波形 → 从低强度（30–50）开始
+
+            VRChat 侧：设置中启用 OSC，并切换到目标 Avatar 至少一次。
+
+            > ⚠️ **安全提示**：请勿在腰部以上使用电刺激设备，保持安全模式开启，强度从低到高逐步调整。详见 README 的「安全警告」章节。
+
+            ## 📝 更新内容
+
+            本次版本的完整修复列表见 [CHANGELOG.md](https://github.com/a1175815821/DG-Lab-2.0-VRChat-OSC/blob/main/CHANGELOG.md)。
+
+            ## 💬 反馈
+
+            遇到问题欢迎提交 [Issue](https://github.com/a1175815821/DG-Lab-2.0-VRChat-OSC/issues)，觉得好用请顺手点个 Star ⭐
+

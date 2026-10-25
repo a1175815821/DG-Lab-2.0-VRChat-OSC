@@ -1071,11 +1071,17 @@ class TestLocalOpenerBypassesProxy(unittest.TestCase):
     def test_bogus_proxy_does_not_break_local_request(self):
         """确定性回归：只要代理没把本机地址列入 bypass，本机请求就会被打断。
 
-        本机确实配置了系统代理（getproxies() 返回 http://127.0.0.1:4685），
-        是否真正走代理取决于平台 bypass 名单，所以这里用显式代理把失败模式
-        固定下来，避免测试结果随机器代理配置漂移。
+        注意：ProxyHandler.proxy_open() 走代理前会先查平台旁路名单
+        （proxy_bypass(req.host)），显式传入的代理字典也不例外。机器上装了
+        Clash 类代理工具且 bypass 名单含 <local>/loopback 时（本机实测系统
+        代理 127.0.0.1:7890），本机地址一律被旁路直连，「坏代理打断请求」
+        这条断言永远不成立；而 CI 上没有系统代理，同一用例能过 —— 只用显式
+        代理字典并不能把失败模式固定下来，测试结果仍随机器代理配置漂移。
+        所以这里打桩 proxy_bypass 返回 False，真正模拟「代理未旁路本机」，
+        两边结果才一致。
         """
         import main
+        from unittest import mock
 
         httpd, port = self._serve()
         url = f"http://127.0.0.1:{port}/"
@@ -1083,9 +1089,10 @@ class TestLocalOpenerBypassesProxy(unittest.TestCase):
             bad = urllib.request.build_opener(
                 urllib.request.ProxyHandler({"http": "http://127.0.0.1:1"})
             )
-            with self.assertRaises(Exception):
-                with bad.open(url, timeout=3) as r:
-                    r.read()
+            with mock.patch("urllib.request.proxy_bypass", return_value=False):
+                with self.assertRaises(Exception):
+                    with bad.open(url, timeout=3) as r:
+                        r.read()
 
             with main._local_opener().open(url, timeout=3) as r:
                 self.assertEqual(r.read(), b"ok")

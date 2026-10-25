@@ -7,6 +7,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from contextlib import asynccontextmanager
 
 import uvicorn
 from settings import settings
@@ -14,12 +15,6 @@ from common.paths import BASE_DIR
 from routers import coyote, osc_server, vrc_osc
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
-
-app = FastAPI()
-
-app.include_router(coyote.router)
-app.include_router(osc_server.router)
-app.include_router(vrc_osc.router)
 
 
 BACKEND_PORT = 38080
@@ -57,8 +52,14 @@ def _log_osc_startup_result(task: asyncio.Task):
         logging.error("OSC 服务启动失败：%s", exc, exc_info=exc)
 
 
-@app.on_event("startup")
-async def app_startup():
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """应用生命周期：启动 OSC 监听，退出时停止设备。
+
+    以前用 @app.on_event("startup"/"shutdown")，FastAPI 已弃用该方式
+    （每次测试跑下来 7 条 DeprecationWarning），迁移到 lifespan 后行为不变：
+    yield 之前是启动逻辑，之后是关停逻辑。
+    """
     # 日志级别可用环境变量覆盖：OSC_TOYS_LOG_LEVEL=DEBUG 能看到每个窗口周期的
     # 强度下发、avatar 扫描明细等（默认 INFO，避免打包版控制台被刷屏拖慢）。
     logging.basicConfig(level=os.environ.get("OSC_TOYS_LOG_LEVEL", "INFO").upper())
@@ -74,10 +75,16 @@ async def app_startup():
     osc_task = asyncio.create_task(coyote.serve_osc())
     osc_task.add_done_callback(_log_osc_startup_result)
 
+    yield
 
-@app.on_event("shutdown")
-async def app_shutdown():
     await coyote.stop_coyote()
+
+
+app = FastAPI(lifespan=lifespan)
+
+app.include_router(coyote.router)
+app.include_router(osc_server.router)
+app.include_router(vrc_osc.router)
 
 
 @app.get("/health")
@@ -123,24 +130,31 @@ async def frontend_spa(full_path: str):
     if target != base and not target.startswith(base + os.sep):
         raise HTTPException(status_code=404)
 
+    # HTML 页面必须 no-cache：不带 Cache-Control 时浏览器按启发式缓存复用且
+    # 不回源校验，升级 exe 后 webview 可能继续展示旧版界面（实测本地浏览器
+    # 升级构建后仍加载旧 chunk）。no-cache 不是不缓存，而是每次使用前先带
+    # 条件请求校验，文件没变时仍是 304，开销可忽略。
+    # _next/assets 等 hash 命名的静态资源内容不可变，维持默认缓存行为。
+    html_headers = {"Cache-Control": "no-cache"}
+
     if full_path:
         if os.path.isfile(target):
-            return FileResponse(target)
+            return FileResponse(target, headers=html_headers if target.endswith(".html") else None)
         if os.path.isdir(target):
             index = os.path.join(target, "index.html")
             if os.path.isfile(index):
-                return FileResponse(index)
+                return FileResponse(index, headers=html_headers)
         page_html = os.path.join(base, full_path.strip("/") + ".html")
         if os.path.isfile(page_html):
-            return FileResponse(page_html)
+            return FileResponse(page_html, headers=html_headers)
     else:
         index = os.path.join(base, "index.html")
         if os.path.isfile(index):
-            return FileResponse(index)
+            return FileResponse(index, headers=html_headers)
 
     not_found = os.path.join(base, "404.html")
     if os.path.isfile(not_found):
-        return FileResponse(not_found, status_code=404)
+        return FileResponse(not_found, status_code=404, headers=html_headers)
     raise HTTPException(status_code=404)
 
 

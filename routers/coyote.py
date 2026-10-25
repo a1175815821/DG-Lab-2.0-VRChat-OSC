@@ -537,10 +537,9 @@ async def _run_cancelable(awaitable, cancel_event: asyncio.Event):
     return await operation
 
 
-@router.get("/stop")
-async def stop_coyote():
-    """停止设备并断开蓝牙。OSC 监听保持运行，不影响后续重连。"""
-    global transport, _signal_task, _connect_cancel_event, _connect_task
+async def _stop_coyote() -> dict:
+    """停止设备并断开蓝牙的公共实现。OSC 监听保持运行，不影响后续重连。"""
+    global _signal_task, _connect_cancel_event, _connect_task
     if _connect_task is not None and not _connect_task.done():
         if _connect_cancel_event is not None:
             _connect_cancel_event.set()
@@ -558,8 +557,20 @@ async def stop_coyote():
         _signal_task = None
     await ci.stop()
     await ci.disconnect()
-    # 不关闭 OSC transport，保持监听
     return {"msg": "stopping"}
+
+
+@router.get("/stop")
+async def stop_coyote_get():
+    """GET 形式的停止接口，仅为兼容保留：main.py 退出时的优雅停机、
+    历史脚本都走 GET。停止是有副作用的操作，界面与前端代码一律用 POST。"""
+    return await _stop_coyote()
+
+
+@router.post("/stop")
+async def stop_coyote_post():
+    """停止设备并断开蓝牙（POST，带副作用操作的标准语义）。"""
+    return await _stop_coyote()
 
 
 class UpdatePowerRequest(BaseModel):

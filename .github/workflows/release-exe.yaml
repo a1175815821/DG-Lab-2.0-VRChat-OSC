@@ -57,7 +57,7 @@ jobs:
       # 单元测试：B21（引导页 ReferenceError 导致白屏）、B33（概览页崩溃）、
       # B34（后端死循环）这类回归全靠这一步拦截。
       - name: Run unit tests
-        run: python -m unittest tests.test_coyote -v
+        run: python -m unittest discover -s tests -v
 
       # 用仓库自己的 spec 打包，保证 CI 产物与本地 `python -m PyInstaller build_local.spec` 一致
       - name: Build exe (PyInstaller)
@@ -93,7 +93,7 @@ jobs:
           # 必须让 127.0.0.1 绕过系统代理，否则请求会被代理拦截返回 502
           # （本地验证时踩过：不设 NO_PROXY 时 /health 返回 502 Bad Gateway）
           $env:NO_PROXY = "127.0.0.1,localhost"
-          $p = Start-Process -FilePath "dist/osc-toys.exe" -PassThru
+          $p = Start-Process -FilePath "dist/osc-toys.exe" -WindowStyle Hidden -PassThru
           $ok = $false
           try {
             for ($i = 0; $i -lt 60; $i++) {

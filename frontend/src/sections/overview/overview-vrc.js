@@ -25,18 +25,27 @@ export const OverviewVRC = () => {
   const [message, setMessage] = useState('');
 
   const updateOscAddress = () => {
+    const host = vrcHost.trim();
+    if (!host) {
+      setMessage('主机不能为空');
+      setOpenError(true);
+      return;
+    }
     const portNum = parseInt(vrcPort, 10);
     if (Number.isNaN(portNum) || portNum < 1 || portNum > 65535) {
       setMessage('端口必须是 1-65535 的数字');
       setOpenError(true);
       return;
     }
-    const data = { "host": vrcHost, "port": portNum };
+    const data = { "host": host, "port": portNum };
     axios.post('/api/osc_server/address', data).then(() => {
       setOpenSuccess(true);
     }).catch((err) => {
       console.error(err);
-      setMessage(err.response?.data?.detail || String(err));
+      const detail = err.response?.data?.detail;
+      setMessage(Array.isArray(detail)
+        ? detail.map((item) => item.msg).join('；')
+        : (typeof detail === 'string' ? detail : String(err)));
       setOpenError(true);
     });
   };

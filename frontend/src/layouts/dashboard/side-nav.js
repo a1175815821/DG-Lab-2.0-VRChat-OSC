@@ -303,7 +303,7 @@ export const SideNav = (props) => {
                 else setMaxPowerA(0);
               }}
               onBlur={() => saveMaxPower(maxPowerA, maxPowerB)}
-              onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+              onKeyDown={(e) => { if (e.key === 'Enter') e.target.blur(); }}
               inputProps={{ min: 0, max: powerMax, style: { color: '#fff', textAlign: 'center', padding: '2px 4px', fontSize: 12 } }}
               variant="standard"
               sx={{ width: 44, '.MuiInput-root:before': { borderBottomColor: 'rgba(255,255,255,0.3)' } }}
@@ -344,7 +344,7 @@ export const SideNav = (props) => {
                 else setMaxPowerB(0);
               }}
               onBlur={() => saveMaxPower(maxPowerA, maxPowerB)}
-              onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+              onKeyDown={(e) => { if (e.key === 'Enter') e.target.blur(); }}
               inputProps={{ min: 0, max: powerMax, style: { color: '#fff', textAlign: 'center', padding: '2px 4px', fontSize: 12 } }}
               variant="standard"
               sx={{ width: 44, '.MuiInput-root:before': { borderBottomColor: 'rgba(255,255,255,0.3)' } }}

@@ -581,9 +581,13 @@ class CoyoteInterface(Estim):
                 if (self.pattern_name_a if channel == "a" else self.pattern_name_b) != pattern_name:
                     break
                 cur_time = time.time()
-                if cur_time - last_time < 0.1:
-                    await asyncio.sleep(0.01)
-                    continue
+                delay = 0.1 - (cur_time - last_time)
+                if delay > 0:
+                    # 等待当前状态的发送时机，不前进到下一项。
+                    await asyncio.sleep(min(delay, max(0.0, end_time - cur_time)))
+                    cur_time = time.time()
+                    if (self.pattern_name_a if channel == "a" else self.pattern_name_b) != pattern_name:
+                        break
 
                 # info("cur time = {}, end time = {}".format(cur_time, end_time))
                 if cur_time >= end_time:
@@ -598,11 +602,6 @@ class CoyoteInterface(Estim):
                     last_power_check = time.time()
                 # unpack pattern values
                 ax, ay, az = state
-
-                # Determine duration of state (ms)
-                time_delta = (
-                    ax + ay
-                )  # consists of sum of pulse duration and pause duration
 
                 # Encode pattern
                 message = dg_encoding.encode_pattern(ax, ay, az)
@@ -621,12 +620,6 @@ class CoyoteInterface(Estim):
                 last_time = time.time()
 
                 settings.can_update_power = True
-
-                # Sleep to avoid spamming the device and causing "frame tearing."
-                # fixme: Might work worse than a flat time.sleep(0.1)?
-                # time_delta / 1000)  # Convert from milliseconds to seconds
-                # print("working")
-                await asyncio.sleep(0.01)
 
     async def is_running(self):
         if not self.is_connected:  # Process is shutting down.

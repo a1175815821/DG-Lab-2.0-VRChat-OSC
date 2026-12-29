@@ -88,6 +88,7 @@ latest_avg_b: float = 0.0        # 最近一次计算的 B 通道平均值
 latest_mapped_a: float = 0.0     # 最近一次映射后的 A 通道输出比例 (0-1)
 latest_mapped_b: float = 0.0     # 最近一次映射后的 B 通道输出比例 (0-1)
 msg_history: deque = deque(maxlen=20)  # 最近 20 条 OSC 消息记录
+_power_flush_timers: Dict[str, asyncio.TimerHandle] = {}
 
 
 def _coerce_signal(value) -> Optional[float]:
@@ -221,97 +222,117 @@ def _schedule_set_pwm(pow_a: int, pow_b: int) -> None:
     task.add_done_callback(_log_set_pwm_error)
 
 
-def coyote_handler_a(addr, args, dis):
-    """处理 A 通道 OSC 信号。记录原始值、历史，设备连接时按窗口输出功率。"""
-    global param_queue_a, last_time_a, cur_time_a, latest_raw_a, latest_avg_a, latest_mapped_a
-    # 先标记「收到过消息」：即使值是非法类型，也证明 VRChat → 本程序的
-    # OSC 通路是通的（界面据此显示「VRChat 已连接」），便于用户定位问题。
-    cur_time_a = time.time()
+def _cancel_power_flush(channel: str):
+    timer = _power_flush_timers.pop(channel, None)
+    if timer is not None:
+        timer.cancel()
+
+
+def _reset_power_windows():
+    global last_time_a, last_time_b, latest_avg_a, latest_avg_b
+    global latest_mapped_a, latest_mapped_b
+    for channel in ("A", "B"):
+        _cancel_power_flush(channel)
+    param_queue_a.clear()
+    param_queue_b.clear()
+    last_time_a = last_time_b = time.time()
+    latest_avg_a = latest_avg_b = 0.0
+    latest_mapped_a = latest_mapped_b = 0.0
+
+
+def _flush_channel_power(channel: str):
+    """结算当前窗口；末尾没有新消息时也会由定时器调用。"""
+    global last_time_a, last_time_b, latest_avg_a, latest_avg_b
+    global latest_mapped_a, latest_mapped_b
+    _cancel_power_flush(channel)
+    queue = param_queue_a if channel == "A" else param_queue_b
+    if not queue:
+        return
+    if ci is None or not ci.is_connected:
+        queue.clear()
+        return
+    _check_power_lock_timeout()
+    if not settings.can_update_power:
+        _power_flush_timers[channel] = asyncio.get_running_loop().call_later(
+            0.01, _flush_channel_power, channel
+        )
+        return
+
+    raw_avg = get_raw_avg(queue)
+    queue.clear()
+    mapped = map_signal(raw_avg)
+    max_power = settings.coyote_max_power_a if channel == "A" else settings.coyote_max_power_b
+    safe_limit = 100 if settings.coyote_safe_mode else 200
+    power = min(safe_limit, int(max_power * mapped * settings.coyote_multiplier))
+    if channel == "A":
+        last_time_a = time.time()
+        latest_avg_a, latest_mapped_a = raw_avg, mapped
+        _schedule_set_pwm(power, -1)
+    else:
+        last_time_b = time.time()
+        latest_avg_b, latest_mapped_b = raw_avg, mapped
+        _schedule_set_pwm(-1, power)
+
+
+def _handle_channel_signal(channel: str, dis):
+    global cur_time_a, cur_time_b, last_time_a, last_time_b
+    global latest_raw_a, latest_raw_b, latest_avg_a, latest_avg_b
+    global latest_mapped_a, latest_mapped_b
+    now = time.time()
+    if channel == "A":
+        cur_time_a = now
+    else:
+        cur_time_b = now
     value = _coerce_signal(dis)
     if value is None:
-        _warn_unexpected_signal("A", dis)
+        _warn_unexpected_signal(channel, dis)
         return
-    latest_raw_a = value
-    # 记录每条原始消息到历史
-    _push_history("A", value)
-
-    # 设备未连接时跳过输出（OSC 监听独立于设备连接）
-    # 同时清零窗口均值与映射值，避免概览页停留在断连前的旧数值上
-    if not ci or not ci.is_connected:
-        latest_avg_a = 0.0
-        latest_mapped_a = 0.0
+    if channel == "A":
+        latest_raw_a = value
+    else:
+        latest_raw_b = value
+    _push_history(channel, value)
+    queue = param_queue_a if channel == "A" else param_queue_b
+    if ci is None or not ci.is_connected:
+        _cancel_power_flush(channel)
+        queue.clear()
+        if channel == "A":
+            latest_avg_a = latest_mapped_a = 0.0
+        else:
+            latest_avg_b = latest_mapped_b = 0.0
         return
 
-    # 检查 can_update_power 超时兜底
-    _check_power_lock_timeout()
-
-    if cur_time_a - last_time_a > _window_size():
-        last_time_a = time.time()
-        if len(param_queue_a) == 0 or not settings.can_update_power:
-            param_queue_a.append(value)
-            return
-        raw_avg = get_raw_avg(param_queue_a)
-        latest_avg_a = raw_avg
-        s = map_signal(raw_avg)
-        # 这里必须拿原始信号 raw_avg 与 start_limit 比较。
-        # s 是 map_signal() 的输出（0-1 的功率比例），拿它去比原始信号阈值，
-        # 一旦用户把 min_power 调到小于 start_limit，整个 [start_limit, min_limit)
-        # 区间都会被误判为断电。
-        if raw_avg < settings.start_limit:
-            latest_mapped_a = 0.0
+    # 归零立即生效，不能被窗口里的旧高值稀释或等待下一条消息。
+    if value < settings.start_limit:
+        _cancel_power_flush(channel)
+        queue.clear()
+        if channel == "A":
+            last_time_a = now
+            latest_avg_a, latest_mapped_a = value, 0.0
             _schedule_set_pwm(0, -1)
         else:
-            latest_mapped_a = s
-            # power = max_power × mapped_signal × multiplier（默认 multiplier=1.0，滑块 1:1）
-            # 安全模式下强制裁剪到 100，避免 multiplier 导致越界
-            safe_limit = 100 if settings.coyote_safe_mode else 200
-            power = min(safe_limit, int(settings.coyote_max_power_a * s * settings.coyote_multiplier))
-            _schedule_set_pwm(power, -1)
-        param_queue_a = []
-    else:
-        param_queue_a.append(value)
+            last_time_b = now
+            latest_avg_b, latest_mapped_b = value, 0.0
+            _schedule_set_pwm(-1, 0)
+        return
+
+    queue.append(value)
+    last_time = last_time_a if channel == "A" else last_time_b
+    remaining = _window_size() - (now - last_time)
+    if remaining <= 0:
+        _flush_channel_power(channel)
+    elif channel not in _power_flush_timers:
+        _power_flush_timers[channel] = asyncio.get_running_loop().call_later(
+            remaining, _flush_channel_power, channel
+        )
+
+
+def coyote_handler_a(addr, args, dis):
+    _handle_channel_signal("A", dis)
 
 
 def coyote_handler_b(addr, args, dis):
-    """处理 B 通道 OSC 信号。记录原始值、历史，设备连接时按窗口输出功率。"""
-    global param_queue_b, last_time_b, cur_time_b, latest_raw_b, latest_avg_b, latest_mapped_b
-    # 同 A 通道：先标记收到消息，非法类型只忽略数值本身
-    cur_time_b = time.time()
-    value = _coerce_signal(dis)
-    if value is None:
-        _warn_unexpected_signal("B", dis)
-        return
-    latest_raw_b = value
-    # 记录每条原始消息到历史
-    _push_history("B", value)
-
-    if not ci or not ci.is_connected:
-        latest_avg_b = 0.0
-        latest_mapped_b = 0.0
-        return
-
-    _check_power_lock_timeout()
-
-    if cur_time_b - last_time_b > _window_size():
-        last_time_b = time.time()
-        if len(param_queue_b) == 0 or not settings.can_update_power:
-            param_queue_b.append(value)
-            return
-        raw_avg = get_raw_avg(param_queue_b)
-        latest_avg_b = raw_avg
-        s = map_signal(raw_avg)
-        # 同 A 通道：与 start_limit 比较的是原始信号，不是映射后的功率比例
-        if raw_avg < settings.start_limit:
-            latest_mapped_b = 0.0
-            _schedule_set_pwm(-1, 0)
-        else:
-            latest_mapped_b = s
-            safe_limit = 100 if settings.coyote_safe_mode else 200
-            power = min(safe_limit, int(settings.coyote_max_power_b * s * settings.coyote_multiplier))
-            _schedule_set_pwm(-1, power)
-        param_queue_b = []
-    else:
-        param_queue_b.append(value)
+    _handle_channel_signal("B", dis)
 
 
 # ─── OSC 服务（独立于设备连接） ────────────────────────────────────────────
@@ -470,6 +491,7 @@ async def start_coyote(req: StartRequest):
     if _connect_task is not None and not _connect_task.done():
         raise HTTPException(status_code=409, detail="设备正在连接")
 
+    _reset_power_windows()
     settings.coyote_uid = req.uid
     # 配置写不进去（exe 放在只读目录）不能把连接流程一起打断，只记一条日志
     if not settings.dump():
@@ -540,6 +562,7 @@ async def _run_cancelable(awaitable, cancel_event: asyncio.Event):
 async def _stop_coyote() -> dict:
     """停止设备并断开蓝牙的公共实现。OSC 监听保持运行，不影响后续重连。"""
     global _signal_task, _connect_cancel_event, _connect_task
+    _reset_power_windows()
     if _connect_task is not None and not _connect_task.done():
         if _connect_cancel_event is not None:
             _connect_cancel_event.set()
@@ -589,11 +612,11 @@ async def update_max_power(req: UpdatePowerRequest):
             if settings.coyote_max_power_a != 0:
                 percentage_a = ci.pow_a / settings.coyote_max_power_a
             else:
-                percentage_a = 0.5
+                percentage_a = 0.0
             if settings.coyote_max_power_b != 0:
                 percentage_b = ci.pow_b / settings.coyote_max_power_b
             else:
-                percentage_b = 0.5
+                percentage_b = 0.0
             settings.coyote_max_power_a = pow_a
             settings.coyote_max_power_b = pow_b
             await ci.set_pwm(int(percentage_a * pow_a), int(percentage_b * pow_b))

@@ -39,7 +39,8 @@ export const CoyoteStats = () => {
   const { status: aggregateStatus, serverError, refresh: refreshStatus } = useStatus();
 
   const [uid, setUid] = useState('');
-  const connected = !!(aggregateStatus && aggregateStatus.is_connected);
+  const uidEditedRef = useRef(false);
+  const connected = !!(aggregateStatus && aggregateStatus.device_connected);
   // 设备已断开时清空电量显示，避免残留旧数据
   const battery = connected ? ((aggregateStatus && aggregateStatus.battery_level) ?? 0) : 0;
   // 安全模式：状态还没拿到时保守按「已开启」处理，宁可多弹一次二次确认，
@@ -65,18 +66,18 @@ export const CoyoteStats = () => {
   const connectSessionRef = useRef(0);
   const connectAbortRef = useRef(null);
 
-  // UID 输入框初始为空，从聚合状态回填一次（也覆盖「留空自动扫描成功后
-  // 后端把扫描到的地址写回 settings」的场景）。用户开始输入后（uid 非空）
-  // 就不再回写，避免轮询把正在编辑的内容冲掉。
+  // 已保存的 UID 从 /settings 初始化；连接后再同步实际地址。
+  // 用户编辑过就停止回填，包括主动清空以重新扫描的情况。
   useEffect(() => {
-    if (aggregateStatus && uid === '' && aggregateStatus.uid) {
+    if (!uidEditedRef.current && aggregateStatus?.uid) {
       setUid(aggregateStatus.uid);
     }
-  }, [aggregateStatus, uid]);
+  }, [aggregateStatus]);
 
   // 从后端读取连接超时与总预算，避免前端倒计时与后端实际超时脱节
   const getConnectTimeout = () => {
     axios.get('/settings').then((res) => {
+      if (!uidEditedRef.current) setUid(res.data.coyote_uid || '');
       const t = (res.data && res.data.coyote_connect_timeout) || CONNECT_TIMEOUT;
       const budget = res.data && res.data.coyote_connect_budget;
       if (typeof budget === 'number' && budget > 0) {
@@ -236,6 +237,7 @@ export const CoyoteStats = () => {
               sx={{ ml: 1, width: '100%' }}
               helperText="留空将自动检测设备"
               onChange={(evt) => {
+                uidEditedRef.current = true;
                 setUid(evt.target.value);
               }} />
           </Grid>
